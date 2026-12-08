@@ -26,6 +26,13 @@ def fix_turkish_font(text: str, enabled: bool = True) -> str:
     return text.translate(TR_CHAR_MAP)
 
 
+def _win_long_path(path: Path) -> str:
+    resolved = str(path.resolve())
+    if os.name == "nt" and not resolved.startswith("\\\\?\\"):
+        return "\\\\?\\" + resolved
+    return resolved
+
+
 class GamePatchEngine:
     def __init__(self, game_dir: str, log_callback: Callable[[str], None]):
         self.game_dir = Path(game_dir)
@@ -82,9 +89,12 @@ class GamePatchEngine:
     def backup_file(self, file_path: Path) -> Path:
         rel_path = file_path.relative_to(self.game_dir)
         dest_path = self.backup_dir / rel_path
-        if not dest_path.exists():
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(file_path, dest_path)
+        src_long = _win_long_path(file_path)
+        dst_long = _win_long_path(dest_path)
+        dst_parent_long = _win_long_path(dest_path.parent)
+        if not os.path.exists(dst_long):
+            os.makedirs(dst_parent_long, exist_ok=True)
+            shutil.copy2(src_long, dst_long)
         return dest_path
 
     def restore_all_backups(self) -> int:
@@ -98,15 +108,14 @@ class GamePatchEngine:
                 backup_file = Path(root) / file
                 rel_path = backup_file.relative_to(self.backup_dir)
                 target_file = self.game_dir / rel_path
-                target_file.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(backup_file, target_file)
+                os.makedirs(_win_long_path(target_file.parent), exist_ok=True)
+                shutil.copy2(_win_long_path(backup_file), _win_long_path(target_file))
                 restored_count += 1
 
         self.log(f"[GERİ YÜKLEME] Toplam {restored_count} orijinal dosya geri yüklendi.")
         return restored_count
 
     def inspect_rpkg_archive(self, rpkg_path: Path) -> int:
-        """RPKG arşiv dosyasını yedekler ve boyutunu/yapısını raporlar."""
         self.backup_file(rpkg_path)
         size_mb = rpkg_path.stat().st_size / (1024 * 1024)
         self.log(
