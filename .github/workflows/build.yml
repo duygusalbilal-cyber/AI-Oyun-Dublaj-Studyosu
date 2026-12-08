@@ -1,0 +1,81 @@
+﻿name: Build Windows EXE & Publish Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+
+    steps:
+      - name: Depoyu Klonla (Checkout)
+        uses: actions/checkout@v4
+
+      - name: Python 3.11 Kurulumu
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Bağımlılıkları Yükle
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: FFmpeg ve vgmstream-cli İkili Dosyalarını İndir ve Hazırla
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+
+          $ffmpegPath = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
+          Copy-Item -Path $ffmpegPath -Destination "bin\ffmpeg.exe"
+
+          Invoke-WebRequest -Uri "https://github.com/vgmstream/vgmstream-releases/releases/download/nightly/vgmstream-win64.zip" -OutFile "vgmstream.zip"
+          Expand-Archive -Path "vgmstream.zip" -DestinationPath "vgm_temp" -Force
+          $vgmExe = Get-ChildItem -Path "vgm_temp" -Filter "vgmstream-cli.exe" -Recurse | Select-Object -First 1
+          if ($vgmExe) {
+            Copy-Item -Path $vgmExe.FullName -Destination "bin\vgmstream-cli.exe"
+            Get-ChildItem -Path $vgmExe.DirectoryName -Filter "*.dll" | Copy-Item -Destination "bin\"
+          }
+
+      - name: PyInstaller ile Tek Dosya Taşınabilir EXE Derle
+        shell: pwsh
+        run: |
+          $ctkPath = python -c "import customtkinter, os; print(os.path.dirname(customtkinter.__file__))"
+          pyinstaller --noconfirm --onefile --windowed `
+            --name "AI-Oyun-Dublaj-Studyosu" `
+            --add-data "$ctkPath;customtkinter/" `
+            --add-binary "bin\ffmpeg.exe;." `
+            --add-binary "bin\vgmstream-cli.exe;." `
+            --add-binary "bin\*.dll;." `
+            --collect-all "edge_tts" `
+            --collect-all "UnityPy" `
+            main.py
+
+      - name: Derlenen EXE Dosyasını Workflow Artifacts Altına Yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Oyun-Dublaj-Studyosu-Windows
+          path: dist/AI-Oyun-Dublaj-Studyosu.exe
+
+      - name: GitHub Releases Sayfasında Yayınla
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('build-{0}', github.run_number) }}
+          name: "AI Oyun Türkçe Yama & Dublaj Stüdyosu (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('Build #{0}', github.run_number) }})"
+          body: |
+            ### 🚀 Otomatik Derleme Tamamlandı
+            - **Tek Dosya Kurulumsuz Sürüm:** `AI-Oyun-Dublaj-Studyosu.exe` (FFmpeg & vgmstream gömülü)
+            - **Özellikler:** Gemini 3.5 Flash-Lite & Ücretsiz Offline Mod, Edge-TTS Neural Dublaj, Unity & Unreal Altyazı Yaması, Otomatik Yedekleme.
+          files: |
+            dist/AI-Oyun-Dublaj-Studyosu.exe
+          draft: false
+          prerelease: false

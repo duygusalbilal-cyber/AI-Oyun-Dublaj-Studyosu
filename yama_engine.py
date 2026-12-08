@@ -1,0 +1,195 @@
+﻿import os
+import re
+import shutil
+import json
+from pathlib import Path
+from typing import Callable, List, Dict, Optional
+
+try:
+    import UnityPy
+except ImportError:
+    UnityPy = None
+
+TR_CHAR_MAP = str.maketrans({
+    "ş": "s", "Ş": "S",
+    "ğ": "g", "Ğ": "G",
+    "ı": "i", "İ": "I",
+    "ç": "c", "Ç": "C",
+    "ö": "o", "Ö": "O",
+    "ü": "u", "Ü": "U",
+})
+
+
+def fix_turkish_font(text: str, enabled: bool = True) -> str:
+    if not enabled:
+        return text
+    return text.translate(TR_CHAR_MAP)
+
+
+class GamePatchEngine:
+    def __init__(self, game_dir: str, log_callback: Callable[[str], None]):
+        self.game_dir = Path(game_dir)
+        self.backup_dir = self.game_dir / "AI_Yama_Backup"
+        self.log = log_callback
+
+    def scan_game_files(self) -> Dict[str, List[Path]]:
+        found = {
+            "unity_bundles": [],
+            "unreal_texts": [],
+            "wwise_banks": [],
+            "loose_audio": [],
+        }
+        if not self.game_dir.exists():
+            return found
+
+        for root, dirs, files in os.walk(self.game_dir):
+            if "AI_Yama_Backup" in root:
+                continue
+
+            for file in files:
+                full_path = Path(root) / file
+                ext = full_path.suffix.lower()
+
+                if ext in (".bundle", ".assets") or file.startswith("resources.assets"):
+                    found["unity_bundles"].append(full_path)
+                elif ext in (".int", ".ini", ".locres"):
+                    found["unreal_texts"].append(full_path)
+                elif ext in (".bnk", ".pck"):
+                    found["wwise_banks"].append(full_path)
+                elif ext in (".wav", ".ogg"):
+                    found["loose_audio"].append(full_path)
+
+        return found
+
+    def detect_engine_summary(self, scanned: Dict[str, List[Path]]) -> str:
+        tags = []
+        if scanned["unity_bundles"]:
+            tags.append(f"Unity ({len(scanned['unity_bundles'])} paket)")
+        if scanned["unreal_texts"]:
+            tags.append(f"Unreal Engine ({len(scanned['unreal_texts'])} metin)")
+        if scanned["wwise_banks"]:
+            tags.append(f"Wwise Audio ({len(scanned['wwise_banks'])} banka)")
+        if scanned["loose_audio"]:
+            tags.append(f"Açık Ses ({len(scanned['loose_audio'])} dosya)")
+        return " | ".join(tags) if tags else "Desteklenen motor dosyası bulunamadı"
+
+    def backup_file(self, file_path: Path) -> Path:
+        rel_path = file_path.relative_to(self.game_dir)
+        dest_path = self.backup_dir / rel_path
+        if not dest_path.exists():
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(file_path, dest_path)
+        return dest_path
+
+    def restore_all_backups(self) -> int:
+        if not self.backup_dir.exists():
+            self.log("[UYARI] Geri yüklenecek yedek klasörü bulunamadı.")
+            return 0
+
+        restored_count = 0
+        for root, _, files in os.walk(self.backup_dir):
+            for file in files:
+                backup_file = Path(root) / file
+                rel_path = backup_file.relative_to(self.backup_dir)
+                target_file = self.game_dir / rel_path
+                target_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(backup_file, target_file)
+                restored_count += 1
+
+        self.log(f"[GERİ YÜKLEME] Toplam {restored_count} orijinal dosya geri yüklendi.")
+        return restored_count
+
+    def patch_unreal_int_file(
+        self,
+        file_path: Path,
+        translate_fn: Callable[[str], str],
+        font_fix: bool = True,
+        stop_flag: Optional[Callable[[], bool]] = None,
+    ) -> int:
+        self.backup_file(file_path)
+        encodings = ["utf-16", "utf-8-sig", "utf-8", "cp1252"]
+        content = None
+        used_enc = "utf-8"
+
+        for enc in encodings:
+            try:
+                content = file_path.read_text(encoding=enc)
+                used_enc = enc
+                break
+            except Exception:
+                continue
+
+        if content is None:
+            self.log(f"[HATA] Dosya okunamadı: {file_path.name}")
+            return 0
+
+        lines = content.splitlines()
+        new_lines = []
+        translated_count = 0
+        kv_pattern = re.compile(r'^([^=\r\n]+)=\s*"(.*)"\s*$')
+
+        for line in lines:
+            if stop_flag and stop_flag():
+                break
+
+            match = kv_pattern.match(line)
+            if match and len(match.group(2).strip()) > 1:
+                key, val = match.group(1), match.group(2)
+                if re.search(r"[A-Za-z]{2,}", val):
+                    tr_val = translate_fn(val)
+                    tr_val = fix_turkish_font(tr_val, font_fix).replace('"', "'")
+                    new_lines.append(f'{key}="{tr_val}"')
+                    translated_count += 1
+                    self.log(f"[METİN] {val[:35]}... -> {tr_val[:35]}...")
+                    continue
+            new_lines.append(line)
+
+        file_path.write_text("\n".join(new_lines), encoding=used_enc)
+        return translated_count
+
+    def patch_unity_bundle(
+        self,
+        bundle_path: Path,
+        translate_fn: Callable[[str], str],
+        font_fix: bool = True,
+        stop_flag: Optional[Callable[[], bool]] = None,
+    ) -> int:
+        if UnityPy is None:
+            self.log("[HATA] UnityPy yüklü değil, Unity paketleri atlandı.")
+            return 0
+
+        self.backup_file(bundle_path)
+        env = UnityPy.load(str(bundle_path))
+        modified = 0
+
+        for obj in env.objects:
+            if stop_flag and stop_flag():
+                break
+            if obj.type.name == "TextAsset":
+                data = obj.read()
+                try:
+                    raw_text = bytes(data.m_Script).decode("utf-8")
+                except Exception:
+                    continue
+
+                if raw_text.strip().startswith("{") and raw_text.strip().endswith("}"):
+                    try:
+                        parsed = json.loads(raw_text)
+                        changed = False
+                        for k, v in parsed.items():
+                            if isinstance(v, str) and re.search(r"[A-Za-z]{2,}", v):
+                                tr_v = fix_turkish_font(translate_fn(v), font_fix)
+                                parsed[k] = tr_v
+                                changed = True
+                                modified += 1
+                                self.log(f"[UNITY] {k}: {tr_v[:40]}")
+                        if changed:
+                            data.m_Script = json.dumps(parsed, ensure_ascii=False, indent=2).encode("utf-8")
+                            data.save()
+                    except Exception:
+                        pass
+
+        if modified > 0:
+            with open(bundle_path, "wb") as f:
+                f.write(env.file.save())
+        return modified
