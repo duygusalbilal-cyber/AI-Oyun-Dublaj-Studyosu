@@ -36,6 +36,7 @@ class GamePatchEngine:
         found = {
             "unity_bundles": [],
             "unreal_texts": [],
+            "rpkg_archives": [],
             "wwise_banks": [],
             "loose_audio": [],
         }
@@ -52,8 +53,11 @@ class GamePatchEngine:
 
                 if ext in (".bundle", ".assets") or file.startswith("resources.assets"):
                     found["unity_bundles"].append(full_path)
-                elif ext in (".int", ".ini", ".locres"):
-                    found["unreal_texts"].append(full_path)
+                elif ext in (".int", ".ini", ".locres", ".txt"):
+                    if file.lower() not in ("steam_api.txt", "installscript.vdf"):
+                        found["unreal_texts"].append(full_path)
+                elif ext == ".rpkg":
+                    found["rpkg_archives"].append(full_path)
                 elif ext in (".bnk", ".pck"):
                     found["wwise_banks"].append(full_path)
                 elif ext in (".wav", ".ogg"):
@@ -66,7 +70,9 @@ class GamePatchEngine:
         if scanned["unity_bundles"]:
             tags.append(f"Unity ({len(scanned['unity_bundles'])} paket)")
         if scanned["unreal_texts"]:
-            tags.append(f"Unreal Engine ({len(scanned['unreal_texts'])} metin)")
+            tags.append(f"Metin/Yerelleştirme ({len(scanned['unreal_texts'])} dosya)")
+        if scanned["rpkg_archives"]:
+            tags.append(f"RPKG Arşiv ({len(scanned['rpkg_archives'])} paket)")
         if scanned["wwise_banks"]:
             tags.append(f"Wwise Audio ({len(scanned['wwise_banks'])} banka)")
         if scanned["loose_audio"]:
@@ -98,6 +104,16 @@ class GamePatchEngine:
 
         self.log(f"[GERİ YÜKLEME] Toplam {restored_count} orijinal dosya geri yüklendi.")
         return restored_count
+
+    def inspect_rpkg_archive(self, rpkg_path: Path) -> int:
+        """RPKG arşiv dosyasını yedekler ve boyutunu/yapısını raporlar."""
+        self.backup_file(rpkg_path)
+        size_mb = rpkg_path.stat().st_size / (1024 * 1024)
+        self.log(
+            f"[RPKG] {rpkg_path.name} ({size_mb:.1f} MB) yedeklendi. "
+            "Sıkıştırılmış RPKG paketleri doğrudan yeniden paketlenmedi; orijinal dosya korundu."
+        )
+        return 0
 
     def patch_unreal_int_file(
         self,
