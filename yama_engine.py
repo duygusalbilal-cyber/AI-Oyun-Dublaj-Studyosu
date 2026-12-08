@@ -50,7 +50,11 @@ class GamePatchEngine:
         if not self.game_dir.exists():
             return found
 
+        ignored_dirs = {"$recycle.bin", "system volume information", "ai_yama_backup"}
         for root, dirs, files in os.walk(self.game_dir):
+            dirs[:] = [d for d in dirs if d.lower() not in ignored_dirs]
+            if any(part.lower() in ignored_dirs for part in Path(root).parts):
+                continue
             if "AI_Yama_Backup" in root:
                 continue
 
