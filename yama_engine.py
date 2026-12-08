@@ -201,7 +201,8 @@ class GamePatchEngine:
                 except Exception:
                     continue
 
-                if raw_text.strip().startswith("{") and raw_text.strip().endswith("}"):
+                stripped = raw_text.strip()
+                if stripped.startswith("{") and stripped.endswith("}"):
                     try:
                         parsed = json.loads(raw_text)
                         changed = False
@@ -217,6 +218,24 @@ class GamePatchEngine:
                             data.save()
                     except Exception:
                         pass
+                elif len(stripped) > 1 and re.search(r"[A-Za-z]{2,}", raw_text):
+                    lines = raw_text.splitlines()
+                    new_lines = []
+                    changed = False
+                    for line in lines:
+                        if stop_flag and stop_flag():
+                            break
+                        if len(line.strip()) > 1 and re.search(r"[A-Za-z]{2,}", line):
+                            tr_line = fix_turkish_font(translate_fn(line), font_fix)
+                            new_lines.append(tr_line)
+                            changed = True
+                            modified += 1
+                            self.log(f"[UNITY-TXT] {tr_line[:40]}")
+                        else:
+                            new_lines.append(line)
+                    if changed:
+                        data.m_Script = "\n".join(new_lines).encode("utf-8")
+                        data.save()
 
         if modified > 0:
             with open(bundle_path, "wb") as f:
