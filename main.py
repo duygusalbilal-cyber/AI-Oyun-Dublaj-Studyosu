@@ -251,6 +251,8 @@ class AIDublajStudioApp(ctk.CTk):
         self.enqueue_log(f"[MOTOR] {summary}")
 
     def _restore_backup(self):
+        if self.is_running:
+            return
         game_dir = self.game_dir_var.get().strip()
         if not game_dir:
             messagebox.showwarning("Uyarı", "Lütfen önce oyun klasörünü seçin.")
@@ -270,7 +272,7 @@ class AIDublajStudioApp(ctk.CTk):
             return
 
         game_dir = self.game_dir_var.get().strip()
-        if not game_dir or not Path(game_dir).exists():
+        if not game_dir or not Path(game_dir).is_dir():
             messagebox.showerror("Hata", "Geçerli bir oyun klasörü seçmelisiniz.")
             return
 
@@ -286,33 +288,27 @@ class AIDublajStudioApp(ctk.CTk):
         self.btn_stop.configure(state="normal")
         self.progress_bar.set(0)
 
-        thread = threading.Thread(target=self._worker_thread, daemon=True)
+        thread = threading.Thread(target=self._worker_thread, daemon=True, args=(game_dir, mode, api_key, self.font_fix_var.get(), self.do_subtitles_var.get(), self.do_dubbing_var.get()))
         thread.start()
 
-    def _worker_thread(self):
+    def _worker_thread(self, game_dir, mode, api_key, font_fix, subtitles, dubbing):
         try:
-            game_dir = self.game_dir_var.get().strip()
-            mode = self.mode_var.get()
-            api_key = self.api_key_var.get().strip()
-            font_fix = self.font_fix_var.get()
-
+            errors = 0
             patcher = GamePatchEngine(game_dir, self.enqueue_log)
-            if not self.scanned_files:
-                self.scanned_files = patcher.scan_game_files()
-
+            scanned = patcher.scan_game_files()
             dublaj = DublajEngine(mode=mode, api_key=api_key, log_callback=self.enqueue_log)
 
             tasks = []
-            if self.do_subtitles_var.get():
-                for f in self.scanned_files.get("unreal_texts", []):
+            if subtitles:
+                for f in scanned.get("unreal_texts", []):
                     tasks.append(("unreal", f))
-                for f in self.scanned_files.get("unity_bundles", []):
+                for f in scanned.get("unity_bundles", []):
                     tasks.append(("unity", f))
 
-            if self.do_dubbing_var.get():
-                for f in self.scanned_files.get("loose_audio", []):
+            if dubbing:
+                for f in scanned.get("loose_audio", []):
                     tasks.append(("audio", f))
-                for f in self.scanned_files.get("wwise_banks", []):
+                for f in scanned.get("wwise_banks", []):
                     tasks.append(("wwise", f))
 
             total = len(tasks)
@@ -325,7 +321,6 @@ class AIDublajStudioApp(ctk.CTk):
 
             for idx, (task_type, file_path) in enumerate(tasks, start=1):
                 if self.stop_requested:
-                    self.enqueue_log("[DURDURULDU] İşlem kullanıcı tarafından sonlandırıldı.")
                     break
 
                 try:
@@ -342,6 +337,7 @@ class AIDublajStudioApp(ctk.CTk):
                     elif task_type == "wwise":
                         dublaj.repack_wwise_bank_safe(file_path, patcher.backup_file)
                 except Exception as file_err:
+                    errors += 1
                     self.enqueue_log(f"[HATA] {file_path.name}: {file_err}")
 
                 progress = idx / total
@@ -358,7 +354,9 @@ class AIDublajStudioApp(ctk.CTk):
                     ),
                 )
 
-            self.enqueue_log("[TAMAMLANDI] Tüm işlemler başarıyla bitti! İyi oyunlar.")
+            self.enqueue_log("[DURDURULDU]" if self.stop_requested else f"[TAMAMLANDI] Hatalı dosya sayısı: {errors}")
+        except Exception as exc:
+            self.enqueue_log(f"[HATA] {exc}")
         finally:
             self.is_running = False
             self.after(0, lambda: self.btn_start.configure(state="normal"))

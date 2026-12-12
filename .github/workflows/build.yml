@@ -49,16 +49,9 @@ jobs:
       - name: PyInstaller ile Tek Dosya Taşınabilir EXE Derle
         shell: pwsh
         run: |
-          $ctkPath = python -c "import customtkinter, os; print(os.path.dirname(customtkinter.__file__))"
-          pyinstaller --noconfirm --onefile --windowed `
-            --name "AI-Oyun-Dublaj-Studyosu" `
-            --add-data "$ctkPath;customtkinter/" `
-            --add-binary "bin\ffmpeg.exe;." `
-            --add-binary "bin\vgmstream-cli.exe;." `
-            --add-binary "bin\*.dll;." `
-            --collect-all "edge_tts" `
-            --collect-all "UnityPy" `
-            main.py
+          python -m unittest -v test_regression
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m PyInstaller --noconfirm AI-Oyun-Dublaj-Studyosu.spec
 
       - name: Derlenen EXE Dosyasını Workflow Artifacts Altına Yükle
         uses: actions/upload-artifact@v4

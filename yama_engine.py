@@ -1,4 +1,16 @@
 ﻿import os
+from tempfile import NamedTemporaryFile
+
+
+def atomic_write(path, payload):
+    with NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        tmp.write_bytes(payload)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
 import re
 import shutil
 import json
@@ -62,9 +74,9 @@ class GamePatchEngine:
                 full_path = Path(root) / file
                 ext = full_path.suffix.lower()
 
-                if ext in (".bundle", ".assets") or file.startswith("resources.assets"):
+                if ext in (".bundle", ".assets"):
                     found["unity_bundles"].append(full_path)
-                elif ext in (".int", ".ini", ".locres", ".txt"):
+                elif ext in (".int", ".ini", ".txt"):
                     if file.lower() not in ("steam_api.txt", "installscript.vdf"):
                         found["unreal_texts"].append(full_path)
                 elif ext == ".rpkg":
@@ -135,31 +147,32 @@ class GamePatchEngine:
         font_fix: bool = True,
         stop_flag: Optional[Callable[[], bool]] = None,
     ) -> int:
-        self.backup_file(file_path)
-        encodings = ["utf-16", "utf-8-sig", "utf-8", "cp1252"]
-        content = None
-        used_enc = "utf-8"
-
-        for enc in encodings:
-            try:
-                content = file_path.read_text(encoding=enc)
-                used_enc = enc
-                break
-            except Exception:
-                continue
-
-        if content is None:
-            self.log(f"[HATA] Dosya okunamadı: {file_path.name}")
+        raw = file_path.read_bytes()
+        if file_path.suffix.lower() == ".locres":
             return 0
-
-        lines = content.splitlines()
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            enc = "utf-16-le" if raw.startswith(b"\xff") else "utf-16-be"
+            bom = raw[:2]
+        else:
+            if b"\0" in raw:
+                return 0
+            bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
+            enc = "utf-8"
+        try:
+            content = raw[len(bom):].decode(enc)
+        except UnicodeDecodeError:
+            if bom:
+                raise
+            enc = "cp1252"
+            content = raw.decode(enc)
+        lines = content.splitlines(keepends=True)
         new_lines = []
         translated_count = 0
         kv_pattern = re.compile(r'^([^=\r\n]+)=\s*"(.*)"\s*$')
 
         for line in lines:
             if stop_flag and stop_flag():
-                break
+                return 0
 
             match = kv_pattern.match(line)
             if match and len(match.group(2).strip()) > 1:
@@ -167,13 +180,18 @@ class GamePatchEngine:
                 if re.search(r"[A-Za-z]{2,}", val):
                     tr_val = translate_fn(val)
                     tr_val = fix_turkish_font(tr_val, font_fix).replace('"', "'")
-                    new_lines.append(f'{key}="{tr_val}"')
+                    new_lines.append(line[:match.start(2)] + tr_val.replace("\n", " ").replace("\r", " ") + line[match.end(2):])
                     translated_count += 1
                     self.log(f"[METİN] {val[:35]}... -> {tr_val[:35]}...")
                     continue
             new_lines.append(line)
 
-        file_path.write_text("\n".join(new_lines), encoding=used_enc)
+        if stop_flag and stop_flag():
+            return 0
+        payload = bom + "".join(new_lines).encode(enc)
+        if payload != raw:
+            self.backup_file(file_path)
+            atomic_write(file_path, payload)
         return translated_count
 
     def patch_unity_bundle(
@@ -193,11 +211,12 @@ class GamePatchEngine:
 
         for obj in env.objects:
             if stop_flag and stop_flag():
-                break
+                return 0
             if obj.type.name == "TextAsset":
                 data = obj.read()
                 try:
-                    raw_text = bytes(data.m_Script).decode("utf-8")
+                    is_text = isinstance(data.m_Script, str)
+                    raw_text = data.m_Script if is_text else bytes(data.m_Script).decode("utf-8")
                 except Exception:
                     continue
 
@@ -214,17 +233,18 @@ class GamePatchEngine:
                                 modified += 1
                                 self.log(f"[UNITY] {k}: {tr_v[:40]}")
                         if changed:
-                            data.m_Script = json.dumps(parsed, ensure_ascii=False, indent=2).encode("utf-8")
+                            value = json.dumps(parsed, ensure_ascii=False, indent=2)
+                            data.m_Script = value if is_text else value.encode("utf-8")
                             data.save()
-                    except Exception:
-                        pass
+                    except json.JSONDecodeError:
+                        continue
                 elif len(stripped) > 1 and re.search(r"[A-Za-z]{2,}", raw_text):
                     lines = raw_text.splitlines()
                     new_lines = []
                     changed = False
                     for line in lines:
                         if stop_flag and stop_flag():
-                            break
+                            return 0
                         if len(line.strip()) > 1 and re.search(r"[A-Za-z]{2,}", line):
                             tr_line = fix_turkish_font(translate_fn(line), font_fix)
                             new_lines.append(tr_line)
@@ -234,10 +254,12 @@ class GamePatchEngine:
                         else:
                             new_lines.append(line)
                     if changed:
-                        data.m_Script = "\n".join(new_lines).encode("utf-8")
+                        value = "\n".join(new_lines)
+                        data.m_Script = value if is_text else value.encode("utf-8")
                         data.save()
 
         if modified > 0:
-            with open(bundle_path, "wb") as f:
-                f.write(env.file.save())
+            if stop_flag and stop_flag():
+                return 0
+            atomic_write(bundle_path, env.file.save())
         return modified

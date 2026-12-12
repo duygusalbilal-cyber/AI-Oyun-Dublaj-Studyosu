@@ -1,0 +1,8 @@
+__pycache__/
+build/
+dist/
+bin/
+vendor/
+*.log
+vgm.zip
+vgm_temp/

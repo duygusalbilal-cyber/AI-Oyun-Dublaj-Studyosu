@@ -1,4 +1,5 @@
-﻿import os
+﻿from yama_engine import atomic_write
+import os
 import re
 import sys
 import json
@@ -47,8 +48,8 @@ class DublajEngine:
         self._whisper_model = None
         self._argos_installed = False
 
-    def _init_offline_models(self):
-        if self._whisper_model is None:
+    def _init_offline_models(self, audio=True):
+        if audio and self._whisper_model is None:
             self.log("[OFFLINE] Whisper ses tanıma modeli yükleniyor (base)...")
             import whisper
             self._whisper_model = whisper.load_model("base")
@@ -74,12 +75,12 @@ class DublajEngine:
 
     def get_audio_duration(self, wav_path: Path) -> float:
         cmd = [self.ffmpeg_exe, "-i", str(wav_path)]
-        proc = subprocess.run(cmd, capture_output=True, text=True, creationflags=0x08000000)
+        proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", creationflags=0x08000000)
         match = re.search(r"Duration:\s*(\d+):(\d+):(\d+\.\d+)", proc.stderr)
         if match:
             h, m, s = float(match.group(1)), float(match.group(2)), float(match.group(3))
             return h * 3600 + m * 60 + s
-        return 2.5
+        raise ValueError("Ses süresi okunamadı")
 
     def convert_to_standard_wav(self, input_audio: Path, out_wav: Path) -> bool:
         if input_audio.suffix.lower() == ".wem" and os.path.exists(self.vgmstream_exe):
@@ -115,7 +116,7 @@ class DublajEngine:
             )
             return (resp.text or text).strip()
         else:
-            self._init_offline_models()
+            self._init_offline_models(audio=False)
             import argostranslate.translate
             return argostranslate.translate.translate(text, "en", "tr")
 
@@ -228,7 +229,11 @@ class DublajEngine:
                 return False
 
             self.log(f"[DUBLAJ] ({gender}) [{audio_path.name}] -> \"{tr_text}\"")
-            return self.generate_dubbed_audio(tr_text, gender, duration, audio_path)
+            output = Path(tmpdir) / ("dub" + audio_path.suffix)
+            if not self.generate_dubbed_audio(tr_text, gender, duration, output):
+                raise RuntimeError("Ses kodlanamadı")
+            atomic_write(audio_path, output.read_bytes())
+            return True
 
     def repack_wwise_bank_safe(self, bank_path: Path, backup_fn: Callable[[Path], Path]) -> int:
         backup_fn(bank_path)
@@ -269,5 +274,5 @@ class DublajEngine:
             offset = riff_idx + max(total_size, 4)
 
         if dubbed_clips > 0:
-            bank_path.write_bytes(data)
+            atomic_write(bank_path, data)
         return dubbed_clips
